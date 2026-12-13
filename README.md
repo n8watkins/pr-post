@@ -134,8 +134,10 @@ Treat the feed as untrusted input: titles come from other people, so insert them
 The facts are always there; writing is an optional layer on top.
 
 - **(a) A Claude Code routine** reads the collected data and writes reports, profiles, front pages and summaries, following [INSTRUCTIONS.md](INSTRUCTIONS.md).
-  This is how the original private paper runs.
-- **(b) The Gemini writer** (`writers/gemini/`) writes the same reports and edition with the Gemini API, for now beside the Claude routine under `gemini/` so the two can be compared blind with `tools/compare/`.
+  The owner's private paper ran this way until November 2026.
+- **(b) The Gemini writer** (`writers/gemini/`) writes the reports, the edition and profile notes with the Gemini API.
+  This is how the owner's private paper runs now: twice a week, an hour after collect, and each issue is then published and emailed.
+  It can also write under `gemini/` beside another writer, so the two can be compared blind with `tools/compare/`.
 - **(c) None.** Facts and stats only, which is how the demo runs.
 
 Anything an AI writes is labelled on the site ("AI summary · claude") and in the feed (`summary_source`, `summary_is_ai`).
@@ -167,7 +169,7 @@ See **[docs/writers.md](docs/writers.md)**.
 | `scripts/brief.py` | A few-kilobyte brief per person for an AI writer, so it reads far fewer tokens than `data/` |
 | `scripts/act.py`, `scripts/act_lib.py` | One-click Follow and Add links from that email: signed, single use, logged |
 | `scripts/digest.py`, `scripts/email_lib.py` | Shared by the emails and the site's issue pages |
-| `writers/gemini/` | The Gemini writer: trims each brief to its window, one request per active person and one for the edition, checks in code, saves under `gemini/` |
+| `writers/gemini/` | The Gemini writer: trims each brief to its window, one request per active person and one for the edition, checks in code, saves into the paper (`--publish`) or under `gemini/` |
 | `tools/compare/` | Blind A/B packets comparing two writers, the reviewer's prompt, and the unblinding step that saves `reviews/<date>.md` |
 | `scripts/research_person.py` | Drafts a watch list entry and profile for someone new, for review |
 | `scripts/follow.py`, `scripts/follow_lib.py` | Optional "Who to follow": candidates, mini reports, fit scores and weekly picks |

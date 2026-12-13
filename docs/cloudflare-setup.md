@@ -75,7 +75,8 @@ In your fork, edit it in place, because the paper workflows deploy with `-c pape
 - [ ] `services`: remove the `MAILROOM` binding.
   It points at the owner's own mail Worker, and a deploy fails when the Worker it names does not exist on your account.
   To send email, use an `EMAIL` binding instead ([email.md](email.md)).
-- [ ] `triggers.crons`: keep them; they are the clock that starts the jobs (collect on Wednesdays and Saturdays at 11:00 UTC, publish as a backstop at 17:30 and 20:30 UTC).
+- [ ] `triggers.crons`: keep them; they are the clock that starts the jobs (collect on Wednesdays and Saturdays at 11:00 UTC, the Gemini writer at 12:00, publish as a backstop at 17:30 and 20:30 UTC).
+  Name weekdays (`WED,SAT`) rather than numbering them: Cloudflare counts 1 = Sunday, so `3,6` means Tuesday and Friday.
 
 ### Create the tables and settings
 
@@ -275,7 +276,8 @@ The routine is the writer: a scheduled Claude Code session that pulls the briefs
 It follows [paper/INSTRUCTIONS.md](../paper/INSTRUCTIONS.md).
 
 - [ ] Create a routine on claude.ai (Claude Code, Routines; or `/schedule` in Claude Code) on your repository `<you>/<repo>`.
-  The owner's runs Wednesdays and Saturdays at 16:00 UTC, five hours after collect.
+  Run it Wednesdays and Saturdays a few hours after collect (the owner's paper ran at 16:00 UTC until it moved to the Gemini writer).
+  If you use the routine, start `paper-gemini.yml` only by hand with **Write the paper** off, or take the Gemini writer out of `worker/jobs.js`: one writer per paper.
 - [ ] Its prompt:
 
   > Write this run's PR Post reports.

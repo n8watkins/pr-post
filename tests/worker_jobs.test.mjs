@@ -43,13 +43,16 @@ test("the writer and jobs can ask for a publish; nobody else", async () => {
 });
 
 const started = (calls) => calls.map((c) => [c.url.split("/workflows/")[1].split("/")[0], c.body.inputs]);
-const SAT = Date.parse("2026-11-14T16:45:00Z");
+const SAT = Date.parse("2026-11-14T12:00:00Z");
 const WED = Date.parse("2026-11-18T17:30:00Z");
+const COLLECT = "0 11 * * WED,SAT";
+const WRITE = "0 12 * * WED,SAT";
+const BACKSTOP = "30 17,20 * * WED,SAT";
 
 test("the cron starts the scheduled workflows with their inputs", async () => {
   const env = makeEnv();
   await withGitHub(async (calls) => {
-    for (const cron of ["0 11 * * 3,6", "30 17,20 * * 3,6", "0 10 * * 6"]) await worker.scheduled({ cron, scheduledTime: WED }, env);
+    for (const cron of [COLLECT, BACKSTOP, "0 10 * * SAT"]) await worker.scheduled({ cron, scheduledTime: WED }, env);
     await worker.scheduled({ cron: "* * * * *" }, env);
     assert.deepEqual(started(calls), [["paper-collect.yml", {}], ["paper-publish.yml", {}],
       ["paper-gemini.yml", { date: "2026-11-18", kind: "update" }], ["paper-follow.yml", { email: "true" }]]);
@@ -62,35 +65,32 @@ test("an issue is the UTC date, weekly on Saturdays and an update otherwise", ()
   assert.deepEqual(issueFor(new Date("2026-11-14T23:59:59Z")), { date: "2026-11-14", kind: "weekly" });
 });
 
-test("the Gemini writer starts at 16:45 only once Claude's edition is in, and once per issue", async () => {
+test("the Gemini writer starts at 12:00 after collect, with no other writer to wait for, and once per issue", async () => {
   const env = makeEnv();
   await withGitHub(async (calls) => {
-    await worker.scheduled({ cron: "45 16 * * 3,6", scheduledTime: SAT }, env);
-    assert.deepEqual(calls, []);
-    await env.STORE.put("paper/editions/2026-11-14-weekly.json", "{}");
-    await worker.scheduled({ cron: "45 16 * * 3,6", scheduledTime: SAT }, env);
+    await worker.scheduled({ cron: WRITE, scheduledTime: SAT }, env);
     assert.deepEqual(started(calls), [["paper-gemini.yml", { date: "2026-11-14", kind: "weekly" }]]);
     // The backstops publish again but do not start a second Gemini run for the same issue.
-    await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: SAT + 45 * 60e3 }, env);
-    await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: SAT + 225 * 60e3 }, env);
+    await worker.scheduled({ cron: BACKSTOP, scheduledTime: SAT + 330 * 60e3 }, env);
+    await worker.scheduled({ cron: BACKSTOP, scheduledTime: SAT + 510 * 60e3 }, env);
     assert.deepEqual(started(calls).map((c) => c[0]), ["paper-gemini.yml", "paper-publish.yml", "paper-publish.yml"]);
     const rows = env.DB.raw.prepare("SELECT kind, payload FROM requests").all();
     assert.deepEqual(rows.map((r) => ({ ...r })), [{ kind: "gemini", payload: '{"date":"2026-11-14","kind":"weekly"}' }]);
     // The next issue is a new run.
-    await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: WED }, env);
+    await worker.scheduled({ cron: BACKSTOP, scheduledTime: WED }, env);
     assert.deepEqual(started(calls).slice(-2), [["paper-publish.yml", {}], ["paper-gemini.yml", { date: "2026-11-18", kind: "update" }]]);
   });
 });
 
-test("the 17:30 backstop starts Gemini without Claude's edition, and retries one GitHub refused", async () => {
+test("the 17:30 backstop starts Gemini when 12:00 could not, and retries one GitHub refused", async () => {
   const env = makeEnv();
   await withGitHub(async (calls) => {
-    await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: WED }, env);
+    await worker.scheduled({ cron: BACKSTOP, scheduledTime: WED }, env);
     assert.equal(calls.length, 2);
     assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM requests").get().n, 0); // refused: nothing recorded
   }, 500);
   await withGitHub(async (calls) => {
-    await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: WED + 180 * 60e3 }, env);
+    await worker.scheduled({ cron: BACKSTOP, scheduledTime: WED + 180 * 60e3 }, env);
     assert.deepEqual(started(calls), [["paper-publish.yml", {}], ["paper-gemini.yml", { date: "2026-11-18", kind: "update" }]]);
   });
 });
@@ -103,13 +103,13 @@ test("a Gemini failure never stops the publish", async () => {
   console.error = (m) => errors.push(m);
   try {
     await withGitHub(async (calls) => {
-      await worker.scheduled({ cron: "30 17,20 * * 3,6", scheduledTime: WED }, env);
+      await worker.scheduled({ cron: BACKSTOP, scheduledTime: WED }, env);
       assert.deepEqual(started(calls), [["paper-publish.yml", {}]]);
     });
   } finally {
     console.error = realError;
   }
-  assert.match(errors.join("\n"), /geminiBackstop failed: D1 is down/);
+  assert.match(errors.join("\n"), /geminiWriter failed: D1 is down/);
 });
 
 test("the wrangler config's crons all have a workflow", async () => {
@@ -118,6 +118,15 @@ test("the wrangler config's crons all have a workflow", async () => {
   const crons = JSON.parse(text.match(/"triggers": (\{ "crons": \[[^\]]*\] \})/)[1]).crons;
   assert.ok(crons.length >= 2);
   for (const c of crons) assert.ok(SCHEDULE[c], c);
+});
+
+test("every cron names its weekdays, since Cloudflare counts 1 = Sunday", () => {
+  // "3,6" fired on Tuesdays and Fridays from November to December 2026, so the
+  // writer's Saturday weekly never happened. Names mean the same everywhere.
+  for (const cron of Object.keys(SCHEDULE)) {
+    const weekdays = cron.split(" ")[4];
+    assert.match(weekdays, /^(\*|[A-Z]{3}(,[A-Z]{3})*)$/, cron);
+  }
 });
 
 test("a one-click link starts paper-act.yml with only an opaque id, which jobs can fetch once a day", async () => {

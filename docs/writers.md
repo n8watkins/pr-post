@@ -59,7 +59,7 @@ Summaries older than the current week are ignored.
 
 ## (a) A Claude Code routine
 
-This is how the original private paper runs.
+This is how the owner's private paper ran until November 2026; it now runs on the Gemini writer below.
 
 1. Collected data must be in the repository, because a routine's sandbox usually cannot reach GitHub's API.
    Add a workflow that collects and commits the paper's `data/` and `stats/` a few hours before the routine runs:
@@ -121,14 +121,16 @@ Before changing the instructions, run a test round: copy the paper, rebuild its 
 
 ## (b) The Gemini writer
 
-`writers/gemini/` is a second, fully independent writer: plain Python (standard library only) that calls the Gemini API's `generateContent` with a JSON response schema.
-For now it runs beside the Claude routine on the same input, so the two can be compared; it never overwrites Claude's files and nothing it writes is published or emailed.
+`writers/gemini/` is a fully independent writer: plain Python (standard library only) that calls the Gemini API's `generateContent` with a JSON response schema.
+It writes the owner's paper: with `--publish` its reports, edition and profile notes go to the paper's own `reports/`, `editions/` and `profiles/`, which the publish job puts on the site and emails.
+Without `--publish` it writes the same files under `gemini/` instead, beside another writer's issue, so the two can be compared; nothing under `gemini/` is published or emailed.
 No Claude is involved anywhere in it.
 
 ```sh
 python3 -m writers.gemini run --paper work/ --dry-run           # every request built, counted and estimated; nothing sent
 python3 -m writers.gemini run --paper work/ --mock --no-push    # the whole pipeline with a built-in fake model, no key
 pass-env run -- python3 -m writers.gemini run --paper work/     # the real run: GEMINI_API_KEY from pass-env
+python3 -m writers.gemini run --paper work/ --publish           # write the paper itself (reports/, editions/, profiles/)
 python3 -m writers.gemini run --paper work/ --single            # variant B: one request for the whole run
 ```
 
@@ -155,8 +157,11 @@ Without `--verbose` it prints counts only, like `scripts/store.py`, because Acti
    Before checking, code fixes what needs no model: a pasted title as a link label becomes the label its address calls for, a midweek update keeps its first four bullets, and Markdown links on the front page become plain text.
    On a failure the request is sent once more with the problems listed; whatever still fails is kept and recorded, so the comparison shows it.
    Em dashes are replaced with hyphens.
-5. **Save** under `gemini/` in the paper, and push that folder with `scripts/store.py push` when the folder was pulled with it (`--no-push` keeps it local).
-   It never runs `store.py publish` and never sends email.
+5. **Save** in the paper with `--publish` (`reports/`, `editions/`, `profiles/`), else under `gemini/`, and push what it wrote with `scripts/store.py push` when the folder was pulled with it (`--no-push` keeps it local).
+   The usage file always goes to `gemini/usage/`.
+   The writer itself never builds the site and never sends email; on a schedule, the workflow's publish job does both after it.
+
+Without `--publish`, the paths are these; with it, the same files without the `gemini/` prefix, except the usage file.
 
 | Path in the paper | What |
 | --- | --- |
@@ -200,27 +205,30 @@ After unblinding, suggestions for the Gemini writer go to its prompts and sugges
 
 ### Running Gemini on a schedule
 
-On the owner's paper the Gemini writer runs by itself on every issue, right after the Claude routine, so the comparison builds up without anyone starting it.
+On the owner's paper the Gemini writer writes every issue by itself.
 The Worker's cron (`worker/jobs.js`, triggers in `paper/wrangler.jsonc`) starts `.github/workflows/paper-gemini.yml` once per issue:
 
 | When (UTC) | What |
 | --- | --- |
-| Wed and Sat 16:45 | Starts it if the Claude routine's edition for the day (`editions/<date>-<kind>.json`) is in; otherwise waits |
-| Wed and Sat 17:30, then 20:30 | The publish backstop, and after it the Gemini writer if it has not started for this issue yet, edition or not |
+| Wed and Sat 11:00 | Collect (not the writer): data, stats and briefs, then a facts-only publish |
+| Wed and Sat 12:00 | Starts the Gemini writer, once collect is in |
+| Wed and Sat 17:30, then 20:30 | The publish backstop, and after it the Gemini writer if it has not started for this issue yet |
 
+The crons name their weekdays (`WED,SAT`): Cloudflare counts 1 = Sunday, so the `3,6` the paper used until December 2026 ran on Tuesdays and Fridays, and the Saturday weekly never happened.
 Each start is recorded as a `gemini` row in the Worker's `requests` table, keyed by the issue (`{"date", "kind"}`), so an issue gets one run, which keeps it on the free tier; a start GitHub refused is not recorded and the next trigger tries again.
-Wednesday is a midweek update and Saturday the weekly, as for the Claude routine.
+Wednesday is a midweek update and Saturday the weekly.
 
-The job pulls the paper with `JOBS_TOKEN`, runs `python3 -m writers.gemini run --date <date> --kind <kind>` at its default `--rpm 10` (which pushes `gemini/`), and, when Claude's edition for the issue is in, builds the blind packet with `python3 -m tools.compare packet`.
-The packet and its key are stored only in the paper, at `reviews/packets/<date>/packet.md` and `reviews/packets/<date>.key.json` (the same layout as the local `.compare/`), never as a workflow artifact or in the log.
+The job pulls the paper with `JOBS_TOKEN` and runs `python3 -m writers.gemini run --date <date> --kind <kind> --publish` at its default `--rpm 10`, which pushes the reports, the edition and any profile notes.
+Its publish job (`paper-publish.yml`) then builds the site and emails the issue as one digest.
 The public log shows counts only (people, requests, retries, tokens, checks still failing), and the full log goes to the paper's `logs/<run id>-gemini.log`.
 It needs the `GEMINI_API_KEY` repository secret ([paper/SETUP.md](../paper/SETUP.md)).
 
-It fails soft: the publish job and the email are separate workflows, the Worker starts the publish before the Gemini writer in the same trigger and a failure in one never stops the other, and nothing the Gemini job does is published or emailed.
-A red Gemini run means only that this issue has no Gemini side to compare.
-If Claude's edition arrives after the Gemini run started, there is no packet for that issue; build it by hand with the commands above.
+If the writer fails, its publish job does not run, and the 17:30 and 20:30 backstops publish whatever reports it pushed.
+Each report is emailed once (`emailed.json`), so the backstops never send an issue twice.
 
-**Run workflow** on `Paper: Gemini writer` takes a date (for an older snapshot), a kind and **Dry run**, which counts the requests and estimates the tokens without sending anything.
+**Run workflow** on `Paper: Gemini writer` takes a date (for an older snapshot), a kind, **Write the paper** and **Dry run**, which counts the requests and estimates the tokens without sending anything.
+With **Write the paper** off it writes only `gemini/`, beside an issue another writer wrote, and when that writer's edition for the issue is in it builds the blind packet with `python3 -m tools.compare packet`.
+The packet and its key are stored only in the paper, at `reviews/packets/<date>/packet.md` and `reviews/packets/<date>.key.json` (the same layout as the local `.compare/`), never as a workflow artifact or in the log.
 The reviewing step (`tools.compare review` and `score`) will hook in after the packet step, where the workflow has a TODO.
 
 #### Comparing writers: two reviewers and points
@@ -256,10 +264,11 @@ A 429 or 503 (the server did no work) waits and tries again, at most twice; a ti
 The label defaults to the writers compared (`claude-vs-gemini`, `claude-vs-gemini-single`); `--label` sets it, for example `--label v2-split` for a new prompt version.
 Unblinding the same packet again replaces its own file, while a file there from a different packet is never overwritten: the next free `-2`, `-3` name is used.
 
-### Later: choosing the writer
+### Choosing the writer
 
-The plan is to make `[writer] kind` choose who writes the paper that gets published and emailed: `"claude-routine"`, `"gemini"` (its output written to `reports/` and `editions/` instead of `gemini/`) or `"both"` (today's side-by-side setup).
-That switch is not built yet; today `kind` is still documentation and the Gemini writer only ever writes `gemini/`, even on its schedule.
+`--publish` (the workflow's **Write the paper**, on by default) decides whether the Gemini writer writes the paper that is published and emailed, or only `gemini/` beside another writer.
+`[writer] kind` stays documentation: set it to `"gemini"` so the config says who writes the paper.
+Run only one writer per paper on a schedule: two writers publishing the same issue would overwrite each other's reports.
 
 ## (c) None
 

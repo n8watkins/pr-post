@@ -12,20 +12,22 @@
 const REQUEST_RE = /^[0-9a-f]{32}$/;
 const REQUEST_TTL_MS = 24 * 3600 * 1000;
 
-// The Gemini writer (paper-gemini.yml) runs once per issue, after the Claude
-// routine's 16:00 run: at 16:45 UTC if Claude's edition for the day is in, else
-// at the 17:30 publish backstop (or 20:30, if 17:30 could not start it). One
-// run per issue keeps it within the Gemini API's free tier.
-const geminiAfterClaude = (env, now) => startGemini(env, now, { needClaude: true });
-const geminiBackstop = (env, now) => startGemini(env, now);
+// The Gemini writer (paper-gemini.yml) writes the paper's issue once per issue:
+// at 12:00 UTC, once collect (11:00, about 15 minutes) is in, or at the 17:30
+// or 20:30 publish backstop if GitHub refused the earlier start. Its job then
+// publishes the site and emails the issue. One run per issue keeps it within
+// the Gemini API's free tier.
+const geminiWriter = (env, now) => startGemini(env, now);
 
 // Cron expression (as in paper/wrangler.jsonc) -> what it starts, in order:
 // [workflow, inputs] pairs, or a function for a job that decides for itself.
+// Weekdays are names on purpose: Cloudflare counts 1 = Sunday, so "3,6" would
+// be Tuesday and Friday, not Wednesday and Saturday as in standard cron.
 export const SCHEDULE = {
-  "0 11 * * 3,6": [["paper-collect.yml", {}]],
-  "45 16 * * 3,6": [geminiAfterClaude],
-  "30 17,20 * * 3,6": [["paper-publish.yml", {}], geminiBackstop],
-  "0 10 * * 6": [["paper-follow.yml", { email: "true" }]],
+  "0 11 * * WED,SAT": [["paper-collect.yml", {}]],
+  "0 12 * * WED,SAT": [geminiWriter],
+  "30 17,20 * * WED,SAT": [["paper-publish.yml", {}], geminiWriter],
+  "0 10 * * SAT": [["paper-follow.yml", { email: "true" }]],
 };
 
 function reply(status, body) {
@@ -59,14 +61,12 @@ export function issueFor(now) {
 
 /**
  * Start the Gemini writer for today's issue unless it already started (a
- * "gemini" row in requests, keyed by the issue) or, with needClaude, unless the
- * Claude routine's edition is not in yet. Returns what happened, for the log.
+ * "gemini" row in requests, keyed by the issue). Returns what happened, for the log.
  */
-export async function startGemini(env, now = new Date(), { needClaude = false } = {}) {
+export async function startGemini(env, now = new Date()) {
   const issue = issueFor(now);
   const key = JSON.stringify(issue);
   if (await env.DB.prepare("SELECT id FROM requests WHERE kind = 'gemini' AND payload = ?1").bind(key).first()) return "already started for this issue";
-  if (needClaude && !(await env.STORE.head(`paper/editions/${issue.date}-${issue.kind}.json`))) return "waiting for Claude's edition";
   const status = await dispatch(env, "paper-gemini.yml", issue);
   if (status !== 204) return `not started (${status || "no ACTIONS_TOKEN"})`;
   await createRequest(env, "gemini", key);

@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import gemini_fixture  # noqa: E402
+import send_email  # noqa: E402
 import store  # noqa: E402
 from tools.compare import blind  # noqa: E402
 from tools.compare import __main__ as compare_cli  # noqa: E402
@@ -843,6 +844,31 @@ class CliTest(FixtureCase):
         self.assertEqual((usage["requests"], usage["retries"], usage["people"]["quiet"]), (17, 0, 3))
         self.assertNotIn("fixture", out)
 
+    def test_publish_writes_the_paper_that_gets_emailed(self):
+        # Until 2026-12 the writer only ever wrote gemini/, which nothing
+        # publishes or emails, so after the Claude routine stopped no issue went out.
+        earlier = [p.relative_to(self.paper).as_posix() for p in (self.paper / "reports").glob("*/*.md")]
+        code, out = self.run_cli("--mock", "--publish")
+        self.assertEqual(code, 0, out)
+        self.assertIn("edition in the paper", out)
+        reports = sorted(p.relative_to(self.paper).as_posix() for p in (self.paper / "reports").glob("*/2026-11-14-weekly.md"))
+        self.assertEqual(len(reports), 19)
+        edition = json.loads((self.paper / "editions" / "2026-11-14-weekly.json").read_text())
+        self.assertEqual(edition["source"], "mock")
+        self.assertTrue((self.paper / "profiles" / "finn-fixture.md").is_file())  # the first draft goes to the paper's profiles
+        self.assertTrue((self.paper / "gemini" / "usage" / "2026-11-14.json").is_file())  # usage stays out of the paper
+        self.assertFalse((self.paper / "gemini" / "reports").exists())
+        self.assertNotIn("fixture", out)
+        # The email job's --unsent sends exactly this issue (the earlier ones went out before).
+        (self.paper / "emailed.json").write_text(json.dumps(earlier))
+        issues = send_email.unsent_issues(self.paper, today=SATURDAY)
+        self.assertEqual(list(issues), ["2026-11-14-weekly"])
+        self.assertEqual(sorted(p.relative_to(self.paper).as_posix() for p in issues["2026-11-14-weekly"]), reports)
+
+    def test_publish_is_not_for_the_single_variant(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("--mock", "--publish", "--single")
+
     def test_single_mode_saves_beside_the_split_run(self):
         code, out = self.run_cli("--mock", "--single")
         self.assertEqual(code, 0, out)
@@ -949,11 +975,10 @@ class StoreEndToEndTest(unittest.TestCase):
         self.server.stdout.close()
         self.tmp.cleanup()
 
-    def test_gemini_output_lands_in_the_paper(self):
+    def write(self, *extra):
         jobs = store.Api(self.base, "j" * 40)
         work = Path(self.tmp.name) / "work"
-        said = []
-        store.pull(jobs, work, say=said.append)
+        store.pull(jobs, work, say=lambda _: None)
         source = gemini_fixture.write_paper(Path(self.tmp.name) / "src", SATURDAY)
         (work / "briefs").mkdir()
         shutil.copy(source / "briefs" / "ada-fixture.md", work / "briefs" / "ada-fixture.md")
@@ -962,7 +987,7 @@ class StoreEndToEndTest(unittest.TestCase):
         os.environ.update({"PR_POST_API": self.base, "PR_POST_TOKEN": "j" * 40})
         try:
             with redirect_stdout(out):
-                code = cli.main(["run", "--paper", str(work), "--date", SATURDAY.isoformat(), "--mock"])
+                code = cli.main(["run", "--paper", str(work), "--date", SATURDAY.isoformat(), "--mock", *extra])
         finally:
             for k, v in old.items():
                 if v is None:
@@ -970,7 +995,23 @@ class StoreEndToEndTest(unittest.TestCase):
                 else:
                     os.environ[k] = v
         self.assertEqual(code, 0, out.getvalue())
-        self.assertIn("Pushed 3 files, 0 profiles", out.getvalue())  # a report, the edition and the usage log; no profile change
+        return jobs, out.getvalue()
+
+    def test_published_output_is_the_paper_the_email_job_sends(self):
+        jobs, out = self.write("--publish")
+        self.assertIn("Pushed 3 files", out)  # the report, the edition and the usage log
+        fresh = Path(self.tmp.name) / "fresh"
+        store.pull(jobs, fresh, say=lambda _: None)
+        self.assertTrue((fresh / "reports" / "ada-fixture" / "2026-11-14-weekly.md").is_file())
+        self.assertTrue((fresh / "editions" / "2026-11-14-weekly.json").is_file())
+        self.assertTrue((fresh / "gemini" / "usage" / "2026-11-14.json").is_file())
+        self.assertFalse((fresh / "gemini" / "reports").exists())
+        self.assertEqual(list(send_email.unsent_issues(fresh, today=SATURDAY)), ["2026-11-14-weekly"])
+
+    def test_gemini_output_lands_in_the_paper(self):
+        jobs, out = self.write()
+        said = []
+        self.assertIn("Pushed 3 files, 0 profiles", out)  # a report, the edition and the usage log; no profile change
 
         fresh = Path(self.tmp.name) / "fresh"
         store.pull(jobs, fresh, say=said.append)

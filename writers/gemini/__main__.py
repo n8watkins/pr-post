@@ -1,12 +1,14 @@
-"""The Gemini writer: a parallel, independent writer for a paper, saved under gemini/.
+"""The Gemini writer: writes a paper's reports, edition and profile notes.
 
-    python3 -m writers.gemini run --paper work/ [--kind weekly|update] [--single] [--dry-run] [--mock]
+    python3 -m writers.gemini run --paper work/ [--kind weekly|update] [--publish | --single] [--dry-run] [--mock]
 
-It reads the same snapshot the Claude routine reads (briefs/, profiles/,
-reports/ for the window, data/ for exact quotes), writes the same kinds of
-files under gemini/ (gemini/single/ for --single) and never touches Claude's
-reports/, editions/ or profiles. When the folder was pulled with
-scripts/store.py, it pushes gemini/ back (never publishes, never emails).
+It reads the snapshot (briefs/, profiles/, reports/ for the window, data/ for
+exact quotes). With --publish it writes the paper itself: reports/, editions/
+and profiles/, which the publish job puts on the site and emails. Without it,
+it writes the same kinds of files under gemini/ (gemini/single/ for --single),
+beside another writer's, for a comparison. Usage always goes to gemini/usage/.
+When the folder was pulled with scripts/store.py, it pushes what it wrote back
+(it never builds the site and never emails itself).
 
 Output is counts only, never people or paths, because Actions logs on a public
 repository are public; --verbose lists them for local use.
@@ -27,7 +29,13 @@ import config  # noqa: E402
 import store  # noqa: E402
 
 
-def out_root(paper, single):
+PUBLISHED_DIRS = ("reports", "editions")
+
+
+def out_root(paper, single, publish=False):
+    """Where reports, editions and profiles go: the paper itself when publishing, else gemini/ beside it."""
+    if publish:
+        return Path(paper)
     return Path(paper) / "gemini" / ("single" if single else "")
 
 
@@ -79,8 +87,10 @@ def run(args, say=print):
     except config.ConfigError as e:
         sys.exit(f"Config error: {e}")
     prompts = pipeline.load_prompts(args.prompt_version)
+    if args.publish and args.single:
+        sys.exit("--publish writes the paper with the split writer; --single is only for comparisons.")
     mode = "single" if args.single else "split"
-    root = out_root(paper, args.single)
+    root = out_root(paper, args.single, args.publish)
     previous = previous_edition(root, prep["date"])
     counts = {s: sum(1 for p in prep["people"] if p["status"] == s) for s in ("active", "quiet", "skipped")}
     say(f"{prep['kind'].capitalize()} run for {prep['date']} ({mode}): {counts['active']} active, {counts['quiet']} quiet, "
@@ -117,14 +127,16 @@ def run(args, say=print):
     files, edition = pipeline.assemble(prep, answers, front, lead_id, model, prompts, mode)
     usage = usage_summary(prep, mode, model, prompts, runner.calls, failed, time.monotonic() - started)
     usage["temperature"] = getattr(client, "temperature", None)
-    files[f"usage/{prep['date']}.json"] = json.dumps(usage, indent=1, ensure_ascii=False) + "\n"
     write_files(root, files)
+    usage_dir = out_root(paper, args.single)
+    write_files(usage_dir, {f"usage/{prep['date']}.json": json.dumps(usage, indent=1, ensure_ascii=False) + "\n"})
 
     say(f"Requests {usage['requests']} ({usage['retries']} retries, {usage['transport_retries']} transport retries), "
         f"{usage['input_tokens']} input and {usage['output_tokens']} output tokens ({usage['thinking_tokens']} thinking), "
         f"{usage['latency_s']}s in the model.")
+    where = "in the paper" if args.publish else f"under gemini/{'single/' if args.single else ''}"
     say(f"Wrote {sum(1 for k in files if k.startswith('reports/'))} reports, {sum(1 for k in files if k.startswith('profiles/'))} profiles, "
-        f"{1 if edition else 0} edition under gemini/{'single/' if args.single else ''}.")
+        f"{1 if edition else 0} edition {where}.")
     if usage["checks_failing"]:
         say(f"Warning: {len(usage['checks_failing'])} answers still fail a check after their retry (see the usage file).")
     if usage["repaired"]:
@@ -145,8 +157,11 @@ def run(args, say=print):
     elif not (paper / store.SNAPSHOT).is_file():
         say("Not pushed: this folder was not pulled with scripts/store.py.")
     else:
+        # store.push always sends changed profiles/, so without --publish the
+        # paper's own profiles stay as pulled: the writer only wrote gemini/.
+        dirs = ("gemini",) + (PUBLISHED_DIRS if args.publish else ())
         try:
-            store.push(store.Api(verbose=args.verbose), paper, dirs=("gemini",), verbose=args.verbose, say=say)
+            store.push(store.Api(verbose=args.verbose), paper, dirs=dirs, verbose=args.verbose, say=say)
         except store.StoreError as e:
             say(f"Push failed: {e}")
             return 1
@@ -156,10 +171,12 @@ def run(args, say=print):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m writers.gemini", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="write this run's reports and edition under gemini/")
+    r = sub.add_parser("run", help="write this run's reports and edition (the paper's with --publish, else under gemini/)")
     r.add_argument("--paper", help="the paper folder (default: $PR_POST_PAPER or the repo root)")
     r.add_argument("--kind", choices=("weekly", "update"), help="default: weekly on Saturdays, else update")
     r.add_argument("--date", help="the run's date, YYYY-MM-DD (default: today, UTC)")
+    r.add_argument("--publish", action="store_true",
+                   help="write the paper itself (reports/, editions/, profiles/), for the publish job to put on the site and email")
     r.add_argument("--single", action="store_true", help="variant B: one request for everything, saved under gemini/single/")
     r.add_argument("--dry-run", action="store_true", help="build every request, print the count and estimated tokens, send nothing")
     r.add_argument("--mock", action="store_true", help="answer with the built-in fake model instead of Gemini (no key, no network)")
