@@ -17,7 +17,7 @@ Nothing private is ever committed: [docs/private-mode.md](../docs/private-mode.m
 ## How a week runs
 
 1. **Collect** (`paper-collect.yml`, Wednesdays and Saturdays at 11:00 UTC): public GitHub and YouTube activity, stats and the writer's briefs, then the site is rebuilt.
-2. **Write** (the Claude routine, 16:00 UTC): pulls the briefs, writes reports and an edition, pushes them and asks for a publish.
+2. **Write** (`paper-gemini.yml`, the Gemini writer, 12:00 UTC): pulls the briefs, writes reports, an edition and profile notes into the paper, then starts the publish.
 3. **Publish** (`paper-publish.yml`): builds the site into R2 and emails each new issue as one short digest through the Worker and mailroom. A backstop runs at 17:30 and 20:30 UTC.
 4. **Who to follow** (`paper-follow.yml`, Saturdays once turned on): suggestions, mini reports, and the separate Who to follow email with one-click Follow and Add buttons (`paper-act.yml`).
 

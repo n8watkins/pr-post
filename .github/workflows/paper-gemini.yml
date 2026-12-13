@@ -1,13 +1,15 @@
-# The owner's paper: run the Gemini writer (writers/gemini/) on the same
-# snapshot the Claude routine wrote from, and build the blind comparison
-# packet (tools/compare/) for a later review. Nothing here publishes or emails:
-# the writer pushes only gemini/, and the packet goes only to the paper's
-# reviews/packets/ (never to a workflow artifact or this public log). A failed
-# run blocks nothing; the publish job and the email are separate workflows.
+# The owner's paper: the Gemini writer (writers/gemini/) writes the issue
+# (reports/, editions/, profiles) from the snapshot collect left, then the
+# publish job builds the site and emails the issue (paper-publish.yml).
+#
+# With "Write the paper" off it writes only gemini/, beside an issue another
+# writer wrote, and builds the blind comparison packet (tools/compare/) when
+# that writer's edition is in; the packet goes only to the paper's
+# reviews/packets/ (never to a workflow artifact or this public log).
 #
 # Started by the Worker's cron once per issue (worker/jobs.js): Wed + Sat at
-# 16:45 UTC if the Claude routine's edition for the day is in, else at the
-# 17:30 UTC backstop. Or by hand, with a date and kind for an older snapshot.
+# 12:00 UTC, an hour after collect, or at the 17:30 or 20:30 UTC backstop.
+# Or by hand, with a date and kind for an older snapshot.
 # docs/writers.md, "Running Gemini on a schedule", has the details.
 name: "Paper: Gemini writer"
 
@@ -23,6 +25,10 @@ on:
         type: choice
         options: [auto, weekly, update]
         default: auto
+      publish:
+        description: "Write the paper (reports, edition, profiles) and publish and email it; off: write only gemini/ for a comparison"
+        type: boolean
+        default: true
       dry_run:
         description: "Dry run: count the requests and estimate tokens, send nothing to Gemini, write nothing"
         type: boolean
@@ -72,10 +78,11 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || '' }}
+          PUBLISH: ${{ inputs.publish && 'true' || '' }}
         # The writer paces itself at its default 10 requests a minute (the
-        # free tier's limit is higher) and pushes gemini/ when it is done.
+        # free tier's limit is higher) and pushes what it wrote when it is done.
         run: |
-          paper/bin/quiet python3 -m writers.gemini run --paper "$WORK" --date "$ISSUE_DATE" --kind "$ISSUE_KIND" ${DRY_RUN:+--dry-run}
+          paper/bin/quiet python3 -m writers.gemini run --paper "$WORK" --date "$ISSUE_DATE" --kind "$ISSUE_KIND" ${PUBLISH:+--publish} ${DRY_RUN:+--dry-run}
           if [ -n "$DRY_RUN" ]; then grep -E '^(Weekly|Update) run for |^Dry run: ' "$PAPER_LOG" || true; fi
       - name: Counts
         if: ${{ !cancelled() && !inputs.dry_run }}
@@ -94,13 +101,14 @@ jobs:
           print(f"Answers still failing a check: {len(u['checks_failing'])}; unusable: {len(u['failed'])}.")
           EOF
       - name: Build the blind packet
-        if: ${{ success() && !inputs.dry_run }}
+        # Only beside another writer: a published run wrote editions/ itself.
+        if: ${{ success() && !inputs.dry_run && !inputs.publish }}
         # The packet and its key go to reviews/packets/ in the paper, laid out
         # like tools/compare's local .compare/ folder, so a review job can put
         # them back there. They are never uploaded as an artifact or printed.
         run: |
           if [ ! -f "$WORK/editions/$ISSUE_DATE-$ISSUE_KIND.json" ]; then
-            echo "No Claude edition for $ISSUE_DATE-$ISSUE_KIND, so no packet to compare."
+            echo "No other writer's edition for $ISSUE_DATE-$ISSUE_KIND, so no packet to compare."
             exit 0
           fi
           paper/bin/quiet python3 -m tools.compare packet --paper "$WORK" --date "$ISSUE_DATE" --kind "$ISSUE_KIND"
@@ -115,3 +123,14 @@ jobs:
       - name: Store the log
         if: always()
         run: python3 scripts/store.py put "$PAPER_LOG" "logs/$GITHUB_RUN_ID-gemini.log"
+
+  # The issue goes on the site and out by email right away. If the writer
+  # failed, the Worker's 17:30 and 20:30 UTC publish backstops still run.
+  publish:
+    needs: write
+    if: ${{ inputs.publish && !inputs.dry_run }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/paper-publish.yml
+    secrets: inherit
