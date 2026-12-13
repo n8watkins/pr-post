@@ -14,10 +14,12 @@ Sources:
              No key.
 
 A source that fails is recorded under "errors" in that person's file so one
-flaky feed does not sink the whole run. A YouTube feed that fails keeps the
-videos from the previous run (stats.py still drops any older than the week),
-so a flaky feed never blanks someone's page. feed.py --check fails the build
-if the result has nothing in it at all. No dependencies.
+flaky feed does not sink the whole run. GitHub server errors (5xx) are tried
+twice more; an events page that still fails ends that person's events paging.
+A YouTube feed that fails keeps the videos from the previous run (stats.py
+still drops any older than the week), so a flaky feed never blanks someone's
+page. feed.py --check fails the build if the result has nothing in it at all.
+No dependencies.
 """
 
 import argparse
@@ -45,6 +47,14 @@ RELEASE_REPOS = 6
 DEFAULT_DAYS = 8
 
 
+ATTEMPTS = 3
+SERVER_ERROR_WAITS = (5, 15)  # seconds before the second and third try after a 5xx
+
+
+class GitHubError(SystemExit):
+    """A GitHub API call that still failed after its retries. Uncaught, it ends the run with its message."""
+
+
 def get(path, params=None):
     url = path if path.startswith("http") else f"{API}{path}"
     if params:
@@ -52,19 +62,24 @@ def get(path, params=None):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "pr-post"}
     if token := os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
-    for attempt in range(3):
+    for attempt in range(ATTEMPTS):
+        last = attempt == ATTEMPTS - 1
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             # Search API allows only 10 unauthenticated requests per minute.
-            if e.code in (403, 429) and attempt < 2:
+            if e.code in (403, 429) and not last:
                 time.sleep(int(e.headers.get("Retry-After", 30)))
+                continue
+            # GitHub answers 502 and friends now and then, most often on big pages.
+            if e.code >= 500 and not last:
+                time.sleep(SERVER_ERROR_WAITS[attempt])
                 continue
             if e.code == 404:
                 return None
             detail = e.read().decode(errors="replace")[:300]
-            sys.exit(f"GitHub API {e.code} on {url}: {detail} (rate limit remaining: {e.headers.get('X-RateLimit-Remaining')}, server: {e.headers.get('Server')})")
+            raise GitHubError(f"GitHub API {e.code} on {url}: {detail} (rate limit remaining: {e.headers.get('X-RateLimit-Remaining')}, server: {e.headers.get('Server')})")
 
 
 def graphql(query, variables):
@@ -202,8 +217,9 @@ def repo_of(repository_url):
 
 
 
-def collect_github(user, orgs, since, previous=None):
+def collect_github(user, orgs, since, previous=None, errors=None):
     since_iso = since.isoformat()
+    errors = [] if errors is None else errors
 
     prs = []
     pr_items, pr_total = search("issues", f"author:{user} type:pr updated:>={since_iso}")
@@ -234,9 +250,15 @@ def collect_github(user, orgs, since, previous=None):
     ]
 
     # Recent events catch activity search misses (reviews, comments, branch work).
+    # They only add to it, so a page GitHub keeps failing ends the paging, not the run.
     events_by_repo = {}
     for page in range(1, 4):
-        batch = get(f"/users/{user}/events/public", {"per_page": 100, "page": page}) or []
+        try:
+            batch = get(f"/users/{user}/events/public", {"per_page": 100, "page": page}) or []
+        except GitHubError as e:
+            errors.append({"source": "github-events", "message": str(e)})
+            print(f"::warning::{e} (kept the {page - 1} events page(s) before it)", file=sys.stderr)
+            break
         fresh = [e for e in batch if e["created_at"][:10] >= since_iso]
         for e in fresh:
             counts = events_by_repo.setdefault(e["repo"]["name"], {})
@@ -327,7 +349,7 @@ def collect_person(person, since, previous=None):
         "errors": [],
     }
     if person["github"]:
-        out["github"] = collect_github(person["github"], person["orgs"], since, (previous.get("github") or {}).get("repo_states"))
+        out["github"] = collect_github(person["github"], person["orgs"], since, (previous.get("github") or {}).get("repo_states"), out["errors"])
     if person["youtube_channel_id"]:
         try:
             out["youtube"] = youtube.collect(person["youtube_channel_id"], since)
