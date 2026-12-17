@@ -42,6 +42,6 @@
   // publishes and emails the issue), and publish (plus the Gemini writer, if
   // 12:00 did not start it) as a backstop at 17:30 and 20:30.
   // Weekdays are names: Cloudflare counts 1 = Sunday, so "3,6" means Tuesday and Friday.
-  // Add "0 10 * * SAT" to start Who to follow on Saturdays.
-  "triggers": { "crons": ["0 11 * * WED,SAT", "0 12 * * WED,SAT", "30 17,20 * * WED,SAT"] }
+  // Who to follow runs on Saturdays at 10:00 UTC, an hour before collect.
+  "triggers": { "crons": ["0 10 * * SAT", "0 11 * * WED,SAT", "0 12 * * WED,SAT", "30 17,20 * * WED,SAT"] }
 }
